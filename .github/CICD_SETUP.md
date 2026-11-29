@@ -7,7 +7,7 @@ This document explains the CI/CD pipeline for the Simple Saga library using GitH
 The CI/CD pipeline consists of two main workflows:
 
 1. **CI Workflow** (`.github/workflows/ci.yml`) - Runs on every push and pull request
-2. **Publish Workflow** (`.github/workflows/publish.yml`) - Runs on version tags to publish to PyPI
+2. **Publish Workflow** (`.github/workflows/publish.yml`) - Runs [release-please](https://github.com/googleapis/release-please) on pushes to `main` and publishes to PyPI when a release is created
 
 ## CI Workflow
 
@@ -40,27 +40,28 @@ The CI/CD pipeline consists of two main workflows:
 
 ### Triggers
 
-- Push of version tags matching pattern `v*.*.*` (e.g., `v0.1.0`, `v1.2.3`)
+- Push to `main`
 
 ### Jobs
 
-#### 1. Test
+#### 1. Release Please
+- Opens or updates a release PR that bumps the version in `pyproject.toml` and `uv.lock` and updates `CHANGELOG.md`, based on [Conventional Commits](https://www.conventionalcommits.org/)
+- When the release PR is merged, creates the `vX.Y.Z` tag and GitHub release
+- The remaining jobs run only when a release was created
+
+#### 2. Test
 - Runs full test suite on all supported Python versions
 - Includes linting and type checking
 - Must pass before building
 
-#### 2. Build
+#### 3. Build
 - Builds distribution packages (wheel and sdist)
 - Stores artifacts for publishing
 
-#### 3. Publish to PyPI
+#### 4. Publish to PyPI
 - Publishes to PyPI using **Trusted Publishing** (recommended)
 - No API tokens required
 - Automatic signature verification
-
-#### 4. GitHub Release
-- Creates a GitHub release for the tag
-- Uploads distribution files to the release
 
 ## Setup Instructions
 
@@ -112,86 +113,38 @@ For additional security, configure a GitHub environment:
 3. Name it `pypi`
 4. Add protection rules:
    - Required reviewers (optional)
-   - Deployment branches: Only `main` or specific tags
+   - Deployment branches: `main` (the publish job runs on pushes to `main`)
 5. Click "Configure environment"
+
+### 3. Allow GitHub Actions to Create Pull Requests
+
+release-please opens the release PR with `GITHUB_TOKEN`:
+
+1. Go to repository "Settings" > "Actions" > "General"
+2. Under "Workflow permissions", enable "Allow GitHub Actions to create and approve pull requests"
 
 ## Release Process
 
-### Step-by-Step Guide
+Releases are automated with release-please. Configuration lives in `release-please-config.json` and the current version in `.release-please-manifest.json`.
 
-1. **Update Version**
-   ```bash
-   # Edit pyproject.toml and update version
-   # Example: version = "0.1.0" -> version = "0.2.0"
-   ```
+1. **Merge changes to `main` using Conventional Commits**
+   - `fix:` → patch release
+   - `feat:` → minor release
+   - `feat!:` / `BREAKING CHANGE:` footer → major release
+   - `chore:`, `ci:`, `docs:`, etc. do not trigger a release on their own
 
-2. **Update CHANGELOG** (when created)
-   ```markdown
-   ## [0.2.0] - 2024-XX-XX
-   ### Added
-   - New feature X
-   ```
+2. **Review the release PR**
+   - release-please keeps a `chore(main): release X.Y.Z` PR up to date with the next version and changelog
 
-3. **Commit Changes**
-   ```bash
-   git add pyproject.toml CHANGELOG.md
-   git commit -m "Bump version to 0.2.0"
-   git push origin main
-   ```
+3. **Merge the release PR**
+   - release-please tags `vX.Y.Z` and creates the GitHub release
+   - The same workflow run tests, builds and publishes to PyPI
 
-4. **Create and Push Tag**
-   ```bash
-   git tag v0.2.0
-   git push origin v0.2.0
-   ```
-
-5. **Monitor Workflow**
-   - Go to "Actions" tab in GitHub
-   - Watch the "Publish to PyPI" workflow
-   - Verify all jobs complete successfully
-
-6. **Verify Publication**
+4. **Verify Publication**
    - Check PyPI: https://pypi.org/project/simple-saga/
-   - Check GitHub Releases: https://github.com/yourusername/simple-saga/releases
+   - Check GitHub Releases: https://github.com/wakita181009/simple-saga/releases
 
-### Automated Release Script
-
-You can create a helper script for releases:
-
-```bash
-#!/bin/bash
-# release.sh
-
-set -e
-
-VERSION=$1
-
-if [ -z "$VERSION" ]; then
-  echo "Usage: ./release.sh VERSION"
-  echo "Example: ./release.sh 0.2.0"
-  exit 1
-fi
-
-# Update version in pyproject.toml
-sed -i '' "s/^version = .*/version = \"$VERSION\"/" pyproject.toml
-
-# Commit and tag
-git add pyproject.toml
-git commit -m "Bump version to $VERSION"
-git push origin main
-
-git tag "v$VERSION"
-git push origin "v$VERSION"
-
-echo "✅ Released version $VERSION"
-echo "Monitor the workflow at: https://github.com/yourusername/simple-saga/actions"
-```
-
-Usage:
-```bash
-chmod +x release.sh
-./release.sh 0.2.0
-```
+To force a specific version, add a `Release-As: X.Y.Z` footer to a commit on `main`.
 
 ## Troubleshooting
 
@@ -224,24 +177,19 @@ chmod +x release.sh
 
 2. **Version already exists**
    - PyPI doesn't allow re-uploading same version
-   - Bump version number and create new tag
+   - Release a new version (e.g. push a `fix:` commit or use a `Release-As:` footer)
 
 3. **Package name conflict**
    - Verify package name in `pyproject.toml`
    - Check if name is available on PyPI
 
-### GitHub Release Fails
+### Release PR Is Not Created
 
-1. **Insufficient permissions**
-   - Verify workflow has `contents: write` permission
-   - Check repository settings for workflow permissions
+1. **Actions cannot create pull requests**
+   - Enable "Allow GitHub Actions to create and approve pull requests" (see Setup Instructions)
 
-2. **Tag already exists**
-   - Delete tag locally and remotely:
-     ```bash
-     git tag -d v0.1.0
-     git push origin :refs/tags/v0.1.0
-     ```
+2. **No releasable commits**
+   - Only `feat:`, `fix:` and breaking changes trigger a release PR
 
 ## Best Practices
 
@@ -254,7 +202,7 @@ Follow [Semantic Versioning](https://semver.org/):
 
 ### Pre-release Testing
 
-Before tagging:
+Before merging a release PR:
 1. Run full test suite locally
 2. Test installation in clean environment:
    ```bash
@@ -266,10 +214,7 @@ Before tagging:
 
 ### Changelog Maintenance
 
-Keep CHANGELOG.md updated:
-- Document all changes between versions
-- Group changes by type (Added, Changed, Fixed, etc.)
-- Link to GitHub issues/PRs when relevant
+`CHANGELOG.md` is generated by release-please from commit messages. Write clear Conventional Commit subjects instead of editing the changelog by hand.
 
 ## Monitoring
 
